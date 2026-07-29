@@ -300,13 +300,16 @@ Hugr uses role-based access control. Schemas are dynamically filtered by user ro
 - **Open by default** — if no permission entry exists for a type/field, it's accessible
 - **Wildcards** — `type_name: "*"` or `field_name: "*"` apply broadly
 - **Priority** — exact match > type+wildcard field > wildcard type+exact field > both wildcards > default (allowed)
-- **hidden: true** — field excluded from response unless explicitly requested in query
-- **disabled: true** — field/type completely inaccessible, returns error
+- **hidden: true** — INTROSPECTION drops it: the catalog and schema tools never list it. A query that names it explicitly still runs.
+- **disabled: true** — the QUERY is refused (forbidden). Listing is a separate switch, so a disabled item can still show up in a listing unless it is also hidden.
+
+The two are independent levers, which is why operators usually set both. Don't
+infer one from the other.
 
 ### What the agent sees
-- Discovery tools (`search_modules`, `search_module_data_objects`, `schema-type_fields`) return **only accessible** objects and fields
-- If an object/field is `disabled`, it won't appear in discovery results at all
-- If `hidden`, it appears in schema but not in query results unless explicitly selected
+- The catalog and schema tools (`catalog-list`, `catalog-search`, `catalog-describe`, `catalog-object_fields`, `schema-type_fields`) list **only what your role may SEE** — `hidden` items are simply absent, and `not_found` cannot distinguish "does not exist" from "not yours"
+- A `disabled`-but-not-hidden item still appears in a listing; you find out when the query comes back forbidden. Read the error rather than re-tweaking the query shape.
+- `catalog-search` reports `filtered_out` — how many ranked candidates were dropped because you may not see them. Non-zero there means the data exists but not for this role.
 - Row-level filters are applied silently — the agent doesn't see them, but data is pre-filtered
 
 ### Common restricted scenarios

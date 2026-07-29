@@ -17,7 +17,7 @@ description: >
 allowed-tools:
   - provider: hugr-main
     tools:
-      - discovery-*
+      - catalog-*
       - schema-*
       - data-*
   - provider: hugr-query
@@ -57,27 +57,34 @@ metadata:
           `module { submodule { ... } }`, never `module_submodule` or a flat
           dotted field. INSIDE the (sub)module you select a data object's
           generated query field; get its EXACT name from
-          discovery-search_module_data_objects (`queries[].name`, copy
-          verbatim) — never invent it. Aggregations are query fields ON that
-          object (e.g. `<query_field>_aggregation { ... }`), not root
-          queries. FUNCTIONS live on a SEPARATE root: `function { module {
-          submodule { func(args) { ... } } } }` (find via
-          discovery-search_module_functions). A miss on type "Query" means
-          you flattened a nested module, named a module that doesn't exist,
-          or lack the role. Map the REAL hierarchy: discovery-search_modules
-          → discovery-search_module_data_objects, then READ
+          catalog-describe(kind: "data_object", names: ["<Type>"]) —
+          `queries[].name`, copied verbatim, never invented. The object's
+          TYPE name and its QUERY name DIFFER: the type carries the source
+          prefix (`shop_orders`), the query does not (`orders`, inside
+          module `shop`). Aggregations are query fields ON that object (e.g.
+          `<query_field>_aggregation { ... }`), not root queries. FUNCTIONS
+          live on a SEPARATE root: `function { module { submodule {
+          func(args) { ... } } } }` (find via catalog-search(kinds:
+          ["function"])). A miss on type "Query" means you flattened a
+          nested module, named a module that doesn't exist, or lack the
+          role. Map the REAL hierarchy: catalog-list(kind: "module") →
+          catalog-describe on the object, then READ
           skill:ref(name: "hugr-data", ref: "instructions").
       - type: on_tool_result
         tools: ["hugr-main:data-*", "hugr-query:*"]
         match: 'Cannot query field "[^"]*" on type "[a-z]'
         message: >
           That field does not exist on that object type. Use the EXACT type
-          name from discovery-search_module_data_objects (it MAY carry a
+          name from catalog-search / catalog-list (it MAY carry a
           source/catalog prefix or none — don't assume one), then run
-          schema-type_fields(type_name: "<Type>") and pick a real field —
+          catalog-object_fields(object: "<Type>") and pick a real field —
           never guess. For a field by MEANING, re-call with
-          relevance_query: "<what you mean>" + include_description: true (wide
-          tables return only the first 50 fields by default). READ
+          relevance_query: "<what you mean>" (wide tables return only the
+          first 50 fields by default). Note `field_kind`: a `relation` is a
+          PATH to another object (`ref_object`), not a value. If the type is
+          NOT a data object but a generated one (a filter input, an
+          aggregation), its members come from schema-type_fields — and
+          schema-describe_types tells you which you are holding. READ
           skill:ref(name: "hugr-data", ref: "query") for the field + query
           shape before retrying.
       - type: on_tool_result
@@ -89,7 +96,7 @@ metadata:
           name like `module.submodule.<field>` / `module_submodule_<field>`.
           Hugr modules NEST: each dot is a level —
           `module { submodule { <query_field>(...) { ... } } }`, with the
-          query-field name taken verbatim from discovery
+          query-field name taken verbatim from catalog-describe
           (`queries[].name`). Functions nest under a `function` root:
           `function { module { submodule { func(...) { ... } } } }`.
           ("must have a selection" instead means you stopped at an
@@ -208,11 +215,11 @@ query.
 - **Functions** live on a separate path:
   `function { module { my_func(arg: "x") { ... } } }`. Aggregations
   are NOT functions — don't look for them with
-  `discovery-search_module_functions`.
+  `catalog-search(kinds: ["function"])`.
 - **Relations** let one query traverse to related objects (nested
   sub-selection) and aggregate / filter over them — prefer this to
   issuing several flat queries and joining client-side.
-- The schema is **role-filtered** (RBAC): what discovery and schema
+- The schema is **role-filtered** (RBAC): what the catalog and schema
   tools return is exactly what your role may see. "Not found" can mean
   "restricted", not "nonexistent" — never assume access, rely on what
   the tools actually return.
@@ -220,40 +227,70 @@ query.
 ## Tools at a glance
 
 Names are fully-qualified `<provider>:<tool>`; the live tool list
-shows `:` and `.` as `_` (e.g. `hugr-main_discovery-search_modules`),
-but use the canonical form below when reading docs / refs.
+shows `:` and `.` as `_` (e.g. `hugr-main_catalog-search`), but use
+the canonical form below when reading docs / refs.
 
-- `hugr-main:discovery-search_modules` — find modules by NL query.
-  **Start here for any data question.**
-- `hugr-main:discovery-search_module_data_objects` — find tables/views
-  in a module (a LEAN candidate list). Per object: the type name (for
-  `schema-*`), `object_type` (table/view), `parameterized` (the view
-  takes query params), `has_geometry`, `module` + `catalog` (data
-  source), `fields_count`, and `queries[]` with each query's
-  `return_type`. **Copy `queries[].name` verbatim** to call it; the
-  `module` is REQUIRED to nest the query.
-- `hugr-main:discovery-describe_data_objects` — full record for
-  EXACT-name objects (BATCHED — pass `names: [...]`). Adds, per query,
-  the `query_root` + a parameterized view's `args` parameters. Use once
-  you know which objects you'll query.
-- `hugr-main:discovery-search_module_functions` — find custom functions
-  (NOT aggregations) — LEAN: name, `return_type`, `arguments_count`.
-- `hugr-main:discovery-describe_functions` — full signature (argument
-  names/types + the return type's fields) for named functions
-  (BATCHED — `module` + `names: [...]`). Call after the search.
-- `hugr-main:discovery-field_values` — distinct values + stats for a
-  field.
-- `hugr-main:schema-type_fields` — LIST a type's fields, no per-field
-  argument trees. Default `limit: 50` (wide tables have more —
-  paginate via `offset` or rank with `relevance_query`);
-  `include_description: true` when names are auto-generated. `hugr_type`
-  + `arguments_count` per field tell you which fields take arguments.
-- `hugr-main:schema-describe_fields` — full arguments + description for
-  SPECIFIC named fields (`fields: [...]`). Call AFTER `type_fields`
-  when you need a field's exact filter / bucket / function arguments —
-  this REPLACES the old `include_arguments` dump.
-- `hugr-main:schema-type_info`, `hugr-main:schema-enum_values` —
-  type metadata / enum values.
+Two families, one rule: **`catalog-*` when you are looking for data,
+`schema-*` when you are writing the query.** `catalog-*` is the
+LOGICAL model — curated names and descriptions, what the deployment
+actually holds. `schema-*` is the GENERATED GraphQL schema — filter
+inputs, aggregation types, module roots, the machinery you only touch
+while composing.
+
+- `hugr-main:catalog-search` — find modules, data sources, data
+  objects, functions AND FIELDS by MEANING ("orders with payment
+  status", "where is the diagnosis code"). **Start here when you don't
+  know this deployment's vocabulary.** Every hit carries the `module`
+  to nest it in and a `next_call` naming the tool to run next.
+  `lexical: true` means this deployment has no vector index and
+  ranking fell back to substring matching — prefer exact terms.
+  `filtered_out` counts candidates dropped because your role may not
+  see them, which distinguishes "nothing matches" from "nothing you
+  may see matches".
+- `hugr-main:catalog-list` — the complete map instead of the relevant
+  few: `kind: module | data_source | data_object | function`,
+  paginated, scoped with `module` (that subtree) and `prefix`.
+  Modules come back as a FLAT list of dotted paths, each with how many
+  objects / functions / submodules it holds.
+- `hugr-main:catalog-describe` — how to CALL exact names you already
+  have (BATCHED — `kind` + `names: [...]`; `module` is REQUIRED for
+  `kind: "function"`, since a function's identity is (module, name)).
+  For a data object this is where `queries[]` comes from — **the query
+  field names to WRITE**, with their arguments, plus the primary key,
+  `properties`, a parameterized view's `args`, and `relations` (with
+  `field_name`, the field that traverses the edge). The FIELDS are
+  deliberately not here — that's the next tool. Names that don't
+  exist and names you may not see both come back in `not_found`.
+- `hugr-main:catalog-object_fields` — the fields of a DATA OBJECT.
+  `field_kind` says what each one IS: `column` (a stored value),
+  `extra` (computed, usually takes arguments), `relation` (a PATH —
+  `ref_object` names the object it leads to, so selecting it is how
+  you traverse). `is_pk` marks the primary key, `args_count` flags
+  fields that take arguments. `relevance_query: "<NL phrase>"` ranks
+  by MEANING instead of schema order — use it on a wide table.
+  Default `limit: 50`, max 200.
+- `hugr-main:schema-describe_types` — identify a bare TYPE name you
+  got from an error, a field's type, or an argument like
+  `shop_orders_filter`. Says what the name IS (kind + member counts)
+  and ROUTES: a data object gets `next_call: catalog-describe`; a
+  generated type names its base object in `derived_from` and what it
+  is for in `role`. Batched.
+- `hugr-main:schema-type_fields` — the members of ANY generated type
+  (filter input, aggregation, mutation input, module root). For a
+  DATA OBJECT prefer `catalog-object_fields` — it ranks by meaning,
+  this one doesn't. Same pagination, `include_description: true` when
+  names are auto-generated.
+- `hugr-main:schema-field_args` — the ARGUMENT trees of the few
+  fields you NAME (`type_name` + `fields: [...]`). Kept separate from
+  the field lists on purpose: a field's line is ~10 tokens, its
+  argument tree one to two orders of magnitude more (a relation field
+  carries a whole filter input for the far object). Name only the
+  fields you will actually parameterize.
+- `hugr-main:schema-enum_values` — an enum's values. Call before
+  writing one into a query; invalid values fail validation.
+- `hugr-main:data-field_values` — what is actually IN a field: the
+  common values with row counts, optionally min/max/avg. This RUNS A
+  QUERY under your own permissions, it is not introspection.
 - `hugr-main:data-validate_graphql_query` — validate before executing.
 - `hugr-main:data-inline_graphql_result` — execute, inline reply;
   optional `jq_transform`. **JQ runs on the full `{data, errors,
@@ -276,17 +313,20 @@ names written into your brief, an upstream handoff's resolved fields,
 a mission's `research/data-model.md` (read it by path), or a prior
 `query_template` / `schema` memory entry. Lift those verbatim and run
 discovery only on the GAPS they leave. When nothing trusted covers
-it, the reliable path is: `discovery-search_modules` → note the exact
-module names → `discovery-search_module_data_objects` (lean candidates)
-→ `schema-type_fields` on the type you'll query (its field list) →
-`schema-describe_fields` only for the specific field(s) whose exact
-arguments you need (filter inputs, bucket/function args) → then
-compose. List tools hand you candidates; the matching `describe_*`
-tool (`describe_fields` / `describe_data_objects` / `describe_functions`)
-returns the full detail for the few items you name. When a query
-errors, read the error and pivot back to discovery rather than
-re-tweaking the same shape (the runtime will steer you inline on
-common failures).
+it, the reliable path is: `catalog-search("<what you want, in your own
+words>")` — or `catalog-list(kind: "module")` when you want the whole
+map — → `catalog-describe(kind: "data_object", names: [...])` for the
+`queries[]` names to WRITE and the module to nest them in →
+`catalog-object_fields(object)` for the columns (add `relevance_query`
+on a wide table) → `schema-field_args` only for the specific field(s)
+whose exact arguments you need (filter inputs, bucket/function args)
+→ then compose. Search and list hand you candidates; `describe` and
+`object_fields` return the full detail for the few items you name.
+Holding a bare TYPE name instead — from an error, from an argument —
+start at `schema-describe_types`, which tells you what it is and
+which family owns it. When a query errors, read the error and pivot
+back to the catalog rather than re-tweaking the same shape (the
+runtime will steer you inline on common failures).
 
 Good habits, with the ref that teaches each:
 - Build **one** compound query with aliases instead of many small ones

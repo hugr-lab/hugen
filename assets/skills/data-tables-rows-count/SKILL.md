@@ -8,9 +8,9 @@ license: Apache-2.0
 allowed-tools:
   - provider: hugr-main
     tools:
-      - discovery-search_modules
-      - discovery-search_module_data_objects
-      - discovery-describe_data_objects
+      - catalog-search
+      - catalog-list
+      - catalog-describe
       - data-inline_graphql_result
   - provider: session
     tools:
@@ -73,53 +73,57 @@ Inputs: `{name?, query?, module?}`. Schema guarantees `name` OR `query`.
 
 ### 1. Resolve the table name
 
-Three routes — pick the first that matches:
+Two routes:
 
 - **`name` set** → use it. Go to step 2.
-- **`query` set, `module` set** → `search_module_data_objects(module, query)`. Pick a table.
-- **`query` set, `module` absent** → `search_modules(query)`. Pick a module. Then `search_module_data_objects(module, query)`. Pick a table.
+- **`query` set** → `catalog-search(query: "<query>", kinds: ["data_object"], module: "<module if given>")`.
+  One call: it searches every module at once, and each hit already
+  carries the `module` it lives in.
 
-**`search_modules`** — module descriptions are intentionally broad
-(modules cover many tables / topics). Rules:
+Reading the result — table descriptions tend to be specific, so read
+them, don't rank by score alone:
 
-- 0 items → handoff `no_module`. Stop.
-- 1 item → use it.
-- ≥2 items → **always inquire**. Do not pick by score or by "this
-  one looks more relevant". Module choice decides what tables
-  you'll even see at the next step; ask the user.
-
-**`search_module_data_objects`** — table descriptions tend to be
-specific. Rules:
-
-- 0 items → handoff `no_match`. Stop.
+- 0 items → retry ONCE with `catalog-list(kind: "data_object",
+  module: "<module if given>", prefix: "<first word of query>")`, which
+  matches on the name instead of on meaning (and works when the
+  deployment has no vector index — `lexical: true` in the search
+  result tells you it did not). Still 0 → handoff `no_match`. Stop.
 - 1 item → use it.
 - ≥2 items, exactly one has a non-empty description that literally
   names the target (other descriptions empty or about a different
   concept) → use that one. Score alone is not a tiebreaker; read
   the descriptions.
-- ≥2 items, none is an obvious Clear match (multiple plausible,
+- ≥2 items, none is an obvious clear match (multiple plausible,
   multiple empty, or top scorer has empty description while a
-  lower scorer literally names the target) → **inquire**.
+  lower scorer literally names the target) → **inquire**, listing
+  each candidate with its module.
 
 Take `items[i].name` verbatim when picking — that's the catalog
-type name describe needs.
+type name describe needs. Note `filtered_out > 0` means matches
+existed that your role may not see; that is not an error, but say so
+in `memory_summary` if you end up with nothing.
 
 ### 2. Describe the table
 
-`describe_data_objects(names: [name])` — pass the single type name as a
-one-element array; read the one record back as `items[0]` (call it `O`).
+`catalog-describe(kind: "data_object", names: ["<name>"])` — pass the
+single type name as a one-element array; read the one record back as
+`items[0]` (call it `O`).
 
-- error / `not_found` AND you got here from the input `name` (first
-  time) → set `query := name`, drop `name`, restart step 1. One
-  fallback only.
-- error / `not_found` after a search round → handoff `not_found`. Stop.
-- From `O.queries[]`, pick the entry with `query_type == "aggregate"`
-  (NOT `bucket_agg`). No such entry → handoff `no_aggregation`. Stop.
+- the name comes back in the top-level `not_found` AND you got here
+  from the input `name` (first time) → set `query := name`, drop
+  `name`, restart step 1. One fallback only. (`not_found` cannot tell
+  "does not exist" from "not visible to your role".)
+- `not_found` after a search round → handoff `not_found`. Stop.
+- From `O.queries[]`, pick the entry with `type == "AGGREGATION"`
+  (NOT `BUCKET_AGGREGATION`). No such entry → handoff
+  `no_aggregation`. Stop.
 
 Bind two variables for step 3:
 
 - `M` = `O.module` (may be empty, may contain dots).
-- `Q` = the aggregate query name from `O.queries[]` (copy verbatim).
+- `Q` = the AGGREGATION query's `name` from `O.queries[]` (copy
+  verbatim — it is NOT the type name: the source prefix lives in the
+  type, not in the query field).
 
 ### 3. Build the GraphQL query
 
@@ -170,7 +174,7 @@ When step 1 needs disambiguation, call `session:inquire`:
   "type": "clarification",
   "question": "Which one?",
   "clarifications": [{
-    "id": "module_choice",
+    "id": "table_choice",
     "question": "Which one?",
     "kind": "required",
     "allow_comment": true,
@@ -183,8 +187,9 @@ When step 1 needs disambiguation, call `session:inquire`:
 }
 ```
 
-For a **table** clarification: use `id: "table_choice"` and append
-` (module: <items[].module>)` to each result option line.
+Append ` (module: <items[].module>)` to each option line — two tables
+in different modules can carry the same-looking name, and the module
+is what the user actually recognises.
 
 Truncate descriptions to ~120 chars. The trailing `Other` option is
 mandatory.
@@ -192,7 +197,7 @@ mandatory.
 **Response handling** — read `answers.<id>.{value, comment}`:
 
 - `value` matches a real option → take the prefix before ` — ` as the
-  name (module or table) and continue.
+  table's type name and continue.
 - `value` starts with `Other —` AND `comment` is non-empty → use
   `comment` as the new `query`, re-run the SAME search. Max 2 retries
   per step (3 searches total). After that → handoff `user_no_match`.
@@ -207,10 +212,9 @@ All `status: "fail"` (except `ok`). Always include a short
 
 | reason | when | extra fields |
 |---|---|---|
-| `no_module` | `search_modules` returned 0 items | — |
-| `no_match` | `search_module_data_objects` returned 0 items | — |
-| `not_found` | describe failed (after the optional name→search fallback) | — |
-| `no_aggregation` | describe ok but no `aggregate` entry in `queries[]` | — |
+| `no_match` | `catalog-search` and the `catalog-list` retry both returned 0 items | — |
+| `not_found` | describe put the name in `not_found` (after the optional name→search fallback) | — |
+| `no_aggregation` | describe ok but no `AGGREGATION` entry in `queries[]` | — |
 | `query_failed` | aggregation call returned a GraphQL error | `error` (truncated message) |
 | `user_choice_invalid` | inquire response did not match any option, or `Other` without comment | `got` (verbatim reply) |
 | `user_no_match` | user exhausted the refinement budget | `last_comment` |

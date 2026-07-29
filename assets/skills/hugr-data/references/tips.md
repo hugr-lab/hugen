@@ -29,15 +29,15 @@ the QUERY, not the post-processing.
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| `bucket_aggregation` returns rows but every `key.<field>` is `null` | The column you chose for `key { <field> }` is sparsely populated / nullable / mostly empty | **Pick a different grouping field.** Call `discovery-field_values(type_name, field_name)` to see which columns have meaningful distributions BEFORE bucket-keying. |
+| `bucket_aggregation` returns rows but every `key.<field>` is `null` | The column you chose for `key { <field> }` is sparsely populated / nullable / mostly empty | **Pick a different grouping field.** Call `data-field_values(object_name, field_name)` to see which columns have meaningful distributions BEFORE bucket-keying. |
 | `bucket_aggregation` returns `[]` (empty array) | The bucket source itself filtered to zero, OR you wrapped it in `select(...)` that filters every entry | Re-run WITHOUT the jq `select` first to confirm the GraphQL returned ≥1 row. If yes, the jq filter is the culprit. If no, the GraphQL filter is. |
-| `<aggregation>.sum: null` | The summed field is null for every row matching your filter, OR the field is non-numeric, OR your filter eliminated all rows | Inspect with `schema-type_fields` (is the field actually numeric?) + a small sample query (does it have values?). |
-| `data: null` (top-level) | Wrong query field name OR RBAC stripped the result | Re-check with `schema-type_fields` for the parent type. Don't add `?` to jq — the path is wrong, not the data. |
+| `<aggregation>.sum: null` | The summed field is null for every row matching your filter, OR the field is non-numeric, OR your filter eliminated all rows | Inspect with `catalog-object_fields` (is the field actually numeric — and is it a `column` at all, or a `relation`?) + a small sample query (does it have values?). |
+| `data: null` (top-level) | Wrong query field name OR RBAC stripped the result | Re-check the query names with `catalog-describe(kind: "data_object", names: ["<Type>"])` — `queries[]` is authoritative, and the query name is NOT the type name. Don't add `?` to jq — the path is wrong, not the data. |
 | jq `cannot iterate over: null` | Same as the row above — the GraphQL response has `null` where jq expected an array | Fix the QUERY. `?` is a last-resort guard ONLY after confirming the shape via schema introspection. |
 | `data: { "data": { ... } }` after jq returned nothing useful | The jq path is missing the top `data` wrapper — Hugr returns `{"data": {"<module>": {...}}}` and jq input is the full envelope | Prefix your jq path with `.data.<module>`, not `.<module>`. Common slip when copy-pasting bucket access. |
 
 If after one diagnosis pass the query still returns empty / null —
-**stop**. Switch to `schema-type_fields` + `discovery-field_values`
+**stop**. Switch to `catalog-object_fields` + `data-field_values`
 to confirm what's actually in the columns before building yet
 another aggregation.
 
@@ -139,13 +139,18 @@ where the answer is one number.
   `{data, errors}` envelope. Results live under `.data.<field>`.
   Common slip: jq path `.<field>` instead of `.data.<field>` —
   same fix as the empty-data row above.
-- **`schema-type_fields` capped at 50 by default:** wide tables
-  (100+ columns) need `limit: 200` + paginate, or
-  `relevance_query: "<NL phrase>"` to semantic-rank. Don't conclude
-  "field doesn't exist" before paginating + relevance-querying.
-- **`discovery-field_values` is your friend** for `enum`-like
+- **Field lists are capped at 50 by default:** wide tables
+  (100+ columns) need `limit: 200` + paginate while `has_more` is
+  true, or `relevance_query: "<NL phrase>"` to semantic-rank. Don't
+  conclude "field doesn't exist" before paginating +
+  relevance-querying. `relevance_query` exists on
+  `catalog-object_fields` (a data object) but NOT on
+  `schema-type_fields` (any other generated type).
+- **`data-field_values` is your friend** for `enum`-like
   columns — shows actual values + frequencies. Use it BEFORE
   choosing a bucket-aggregation key on a column you haven't seen.
+  It RUNS A QUERY under your permissions, so it can be slow on a
+  huge table — scope it with `filter`.
 - **Nested relation sub-queries** take `nested_order_by` /
   `nested_limit` / `nested_offset`. Plain `order_by` / `limit` on
   a nested relation apply pre-join globally and silently null-out
@@ -159,4 +164,4 @@ Read order on a stuck investigation:
    model's gut feel about what's there).
 2. Map the symptom to the table in §1 or §2.
 3. If neither matches — re-check the parent type via
-   `schema-type_fields` + sample row, then re-plan.
+   `catalog-object_fields` + sample row, then re-plan.
