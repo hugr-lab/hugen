@@ -349,19 +349,25 @@ metadata:
           CONFIRM feasibility and SURFACE ambiguity, NOT to map the
           whole schema or compose the final query:
 
-          - `discovery-search_data_sources` /
-            `discovery-search_modules` /
-            `discovery-search_module_data_objects` — find which
-            sources / modules / tables carry the subject.
-          - `schema-type_fields(type_name, include_description:true)`
-            on the 1-3 tables the goal hinges on — confirm the needed
-            columns exist; capture their exact names + semantics.
-          - `schema-type_info` on a key table when the goal needs a
-            join — verify the relation shape exists (you confirm it's
-            possible; you don't compose it).
-          - `discovery-search_module_functions` for cube / time-bucket
-            semantics; `discovery-field_values` to surface concrete
-            options for a clarification.
+          - `catalog-search("<the subject, in your own words>")` —
+            one call ranks modules, sources, tables AND fields by
+            meaning; narrow with `kinds`. `catalog-list(kind: ...)`
+            when you want the complete map instead of the relevant
+            few.
+          - `catalog-describe(kind: "data_object", names: [...])` on
+            the 1-3 tables the goal hinges on — this is where
+            `queries[]` (the callable names), the primary key, and
+            `relations` come from. When the goal needs a join, the
+            relation shape is HERE: `field_name` is the field that
+            traverses the edge (you confirm it's possible; you don't
+            compose it).
+          - `catalog-object_fields(object)` on those same tables —
+            confirm the needed columns exist; capture their exact
+            names + semantics. Pass `relevance_query: "<meaning>"`
+            on a wide table instead of paging through it.
+          - `catalog-search(kinds: ["function"])` for cube /
+            time-bucket semantics; `data-field_values` to surface
+            concrete options for a clarification.
           - Lift prior `schema-finding` / `data-source` notepad entries
             instead of re-scanning.
 
@@ -426,14 +432,19 @@ metadata:
         tools:
           - provider: hugr-data
             tools:
-              - discovery-search_data_sources
-              - discovery-search_modules
-              - discovery-search_module_data_objects
-              - discovery-search_module_functions
-              - discovery-field_values
-              - schema-type_info
+              - catalog-search
+              - catalog-list
+              - catalog-describe
+              - catalog-object_fields
+              - schema-describe_types
               - schema-type_fields
+              - schema-field_args
               - schema-enum_values
+              # distributions / concrete values behind a clarification.
+              # This one RUNS A QUERY (it is data-*, not introspection),
+              # but it returns a summary, never rows — which is the same
+              # capability the old discovery-field_values had.
+              - data-field_values
               # validate query SHAPES for queries.md (no fetch / no
               # execution) — lets the researcher prove a recorded query
               # instead of guessing. Phase B34 follow-up.
@@ -469,7 +480,7 @@ metadata:
                 you confirmed, soft-delete / status columns,
                 naming conventions, enum-like fields.
               - **`data-quality-issue`** — anomalies surfaced
-                via discovery-field_values (% nulls,
+                via data-field_values (% nulls,
                 cardinality surprises).
 
               One short line per entry, multiple calls
@@ -516,8 +527,8 @@ metadata:
              you need is ALREADY written to `research/data-model.md`
              — `bash.read_file` it BEFORE any discovery call and lift
              the type names, query fields, field names + types, and
-             join keys VERBATIM. That file REPLACES `discovery-*` /
-             `schema-type_fields` for every table it covers; do NOT
+             join keys VERBATIM. That file REPLACES `catalog-*` /
+             `schema-*` for every table it covers; do NOT
              re-run them to "confirm" what it already states —
              re-deriving the schema research already wrote is the #1
              worker waste (it burns ~10 tool calls + your context).
@@ -534,12 +545,18 @@ metadata:
              the file paths if you need orientation.
           2. Discover ONLY the gaps the file / handoff leave — a table
              or field that `data-model.md` does NOT cover:
-             - `discovery-search_module_data_objects(module, query)`
-               for table list + query field names.
-             - `schema-type_fields(type_name, include_description: true)`
-               for the columns you'll touch. Default limit 50;
-               for wide tables retry with `relevance_query`
-               (semantic ranker) before paginating.
+             - `catalog-search(query, kinds: ["data_object"], module)`
+               for the table list, then `catalog-describe(kind:
+               "data_object", names: [...])` for the query field names
+               to WRITE — `queries[]`, copied verbatim. The query name
+               is NOT the type name: the source prefix lives in the
+               type (`shop_orders`) and not in the query (`orders`).
+             - `catalog-object_fields(object)` for the columns you'll
+               touch. Default limit 50; for wide tables pass
+               `relevance_query: "<meaning>"` (semantic ranker) before
+               paginating. `field_kind` tells you whether a field is a
+               value (`column`), computed (`extra`), or a PATH to
+               another object (`relation` → `ref_object`).
              - For the query GRAMMAR of your core operations —
                aggregations, filters, relation joins, spatial ops —
                READ the matching hugr-data reference via `skill:ref`
@@ -548,6 +565,10 @@ metadata:
                loaded hugr-data skill). Do NOT reverse-engineer the
                grammar by `schema-type_fields`-ing `*Aggregation` /
                wrapper types — the reference is faster and correct.
+               (`schema-type_fields` is still the right tool for a
+               generated type you genuinely have to inspect — a filter
+               input, a mutation input — and `schema-describe_types`
+               identifies a bare name from an error.)
           3. Compose ONE compound query with aliases. Flavour:
              `<t>_aggregation` (counts / sums / top-N),
              `<t>_bucket_aggregation` (group-by),
@@ -690,7 +711,7 @@ metadata:
           # refinements + schema introspection). Trigger by
           # PROMPT TOKEN SIZE rather than turn count — tool
           # results vary wildly (one truncated bucket = 2K
-          # tokens, one schema-type_fields page = 12K tokens),
+          # tokens, one catalog-object_fields page = 12K tokens),
           # so a fixed turn cap fires too late on heavy turns
           # and too early on light ones.
           enabled: true
@@ -793,14 +814,20 @@ metadata:
           re-scan from scratch what research already mapped. The
           numbered steps below are for the from-scratch / gap-fill
           case:
-            1. `discovery-search_module_data_objects` → list
-               matching tables (capture `items[].name`,
-               `description`, `queries[]` verbatim).
-            2. `schema-type_fields(type_name, include_description: true)`
-               per table. For wide tables (100+ cols) bump
-               `limit: 200` + paginate, or use
-               `relevance_query: "<NL>"`.
-            3. `discovery-field_values` when value distributions
+            1. `catalog-list(kind: "data_object", module)` for the
+               whole map of a module, or `catalog-search(query,
+               kinds: ["data_object"])` when only part of it is in
+               scope → capture `items[].name` + `description`.
+            2. `catalog-describe(kind: "data_object", names: [...])`
+               — BATCHED, one call for every table you listed. This
+               is where `queries[]`, the primary key and `relations`
+               come from; the listing does NOT carry them.
+            3. `catalog-object_fields(object)` per table. For wide
+               tables (100+ cols) bump `limit: 200` + paginate while
+               `has_more` is true, or use
+               `relevance_query: "<NL>"` when only part of the table
+               is in scope.
+            4. `data-field_values` when value distributions
                matter for the deliverable.
 
           Handoff body — mirror tool output keys verbatim:
@@ -810,26 +837,28 @@ metadata:
               tables:
                 - type_name:   "<items[].name>"
                   description: "<items[].description>"
-                  queries:      [...]            # verbatim items[].queries
-                  fields:       [...]            # verbatim schema-type_fields.items[]
-                  fields_total: <int>
-                  fields_returned: <int>
-                  truncated:    <bool>
+                  queries:      [...]            # verbatim describe items[].queries
+                  fields:       [...]            # verbatim catalog-object_fields items[]
+                  fields_total: <int>            # the page's `total`
+                  fields_returned: <int>         # how many you actually listed
+                  truncated:    <bool>           # the page's `has_more`
 
           Distinguish **type name** (the introspection handle
-          returned by `discovery-search_module_data_objects` as
+          returned by `catalog-list` / `catalog-search` as
           `items[].name`, e.g. `<prefix>_<tablename>`) from
           **query field name** (the callable handles inside
-          `items[].queries[].name`, one per query flavour:
-          select / aggregate / bucket_agg). Both go in the
-          handoff.
+          `catalog-describe`'s `queries[].name`, one per flavour:
+          SELECT / SELECT_ONE / AGGREGATION / BUCKET_AGGREGATION).
+          Both go in the handoff — a worker that gets only the type
+          name cannot write a query.
         intent: worker # dedicated worker intent → its own context budget (phase 5.2)
         can_spawn: false
         autoload_skills: [_mission_worker, hugr-data]
         compactor:
-          # schema-explorer iterates through discovery-search_*
-          # → schema-type_fields → notepad:append. Each
-          # schema-type_fields response is ~12K tokens on wide
+          # schema-explorer iterates through catalog-list /
+          # catalog-search → catalog-describe →
+          # catalog-object_fields → notepad:append. Each
+          # catalog-object_fields response is ~12K tokens on wide
           # tables; without compaction one schema worker can
           # accumulate 50K+ history fast.
           enabled: true
@@ -874,7 +903,7 @@ metadata:
                 provenance, time coverage if relevant). Skip
                 if already in notepad.
               - **`data-quality-issue`** — anomalies surfaced
-                via discovery-field_values (% nulls,
+                via data-field_values (% nulls,
                 cardinality surprises).
 
               Each entry is ONE short line — observation, not

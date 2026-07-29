@@ -182,21 +182,24 @@ tf_road_parts_aggregation(field: "geom") {
 You do NOT need `schema-type_fields` on `BigIntAggregation` /
 `FloatAggregation` / `_spatial_aggregation` to find this — every field
 exposes the functions valid for its type (below), invoked as
-`field { fn }`.
+`field { fn }`. (Those ARE generated types, so `schema-type_fields` is
+the right tool if you ever do want to look — `catalog-object_fields`
+only answers for data objects.)
 
 ## Available Functions
 
 - `_rows_count` — total rows in the group
 - `<field> { count }` — DISTINCT (unique) non-null values of that field
 - `sum`, `avg`, `min`, `max` — numeric
-- `stddev`, `variance` — statistical
-- `string_agg` — string concatenation
-- `list` — collect into array
-- `distinct` — distinct values
+- `string_agg(sep: String!, distinct: Boolean)` — string concatenation
+- `list(distinct: Boolean)` — collect into array
 - `bool_and`, `bool_or` — boolean
 - `any`, `last` — arbitrary value
-- DateTime, Timestamp, Date — `min`, `max`, `count` only (NO sum/avg)
+- DateTime, Timestamp, Date, Time — `min`, `max`, `count`, `list`, `any`, `last` (NO sum/avg)
 - JSON fields support `path` parameter for nested aggregation
+- `distinct: true` is an argument of `list` and `string_agg` ONLY — `count` takes no
+  arguments (it is already a distinct count), and there is no separate distinct function
+- There is no `stddev` / `variance` / `first`
 
 ## Functions by field type
 
@@ -205,10 +208,11 @@ numeric function to a string is an error.
 
 | Field type | Valid functions |
 |------------|-----------------|
-| Numeric | `sum`, `avg`, `min`, `max`, `count`, `stddev`, `variance` |
-| String | `count`, `any`, `first`, `last`, `list` — **NO** `min` / `max` / `avg` / `sum` |
-| DateTime / Timestamp / Date | `min`, `max`, `count` |
-| Boolean | `bool_and`, `bool_or` |
-| General (any type) | `any`, `last`, `count` |
+| Numeric (Int, BigInt, Float) | `count`, `sum`, `avg`, `min`, `max`, `list`, `any`, `last` |
+| String | `count`, `string_agg(sep:)`, `list`, `any`, `last` — **NO** `min` / `max` / `avg` / `sum` |
+| DateTime / Timestamp / Date / Time | `count`, `min`, `max`, `list`, `any`, `last` |
+| Boolean | `count`, `bool_and`, `bool_or`, `list`, `any`, `last` |
+| Geometry | `count`, `union`, `intersection`, `extent`, `list`, `any`, `last` |
+| JSON | all of the above, each taking `path:` |
 
 Always available on the aggregation node itself: `_rows_count`.

@@ -40,17 +40,17 @@ different. Mixing them is the most common cause of
   name, ending in the **unprefixed query field name**.
 - Module `nw` → `nw { customers { ... } }`.
 - Module `osm.bw` → `osm { bw { osm_amenities { ... } } }`.
-- The unprefixed name is what `discovery-search_module_data_objects`
+- The unprefixed name is what `catalog-describe(kind: "data_object")`
   returns under `queries[].name` (e.g. `osm_amenities`,
   `osm_amenities_aggregation`, `osm_amenities_bucket_aggregation`).
 
 **Inside `_spatial { ... }` / `_join { ... }` / `h3 > data { ... }`:**
 - There is NO module nesting — the namespace is flat.
 - Use the **prefixed type name** of the target object.
-- The prefixed name is what `discovery-search_module_data_objects`
-  returns under `name` (e.g. `osm_bw_osm_amenities`,
+- The prefixed name is what `catalog-search` / `catalog-list`
+  return under `name` (e.g. `osm_bw_osm_amenities`,
   `osm_bw_osm_amenities_aggregation`). It is also the value you
-  pass to `schema-type_fields(type_name: "...")`.
+  pass to `catalog-object_fields(object: "...")`.
 
 ```graphql
 # WRONG shapes:
@@ -138,7 +138,7 @@ runtime does not generate a `_distance` / `distance_meters`
 field — only `DWITHIN buffer:` filters by max radius, with no
 distance value coming back. To rank candidates by proximity:
 
-- Best: ask `schema-type_fields(type_name: "<type>")` to check
+- Best: ask `catalog-object_fields(object: "<type>")` to check
   whether the catalog author defined a derived distance field
   (often via `@sql`). If yes — use that name in
   `nested_order_by`.
@@ -261,8 +261,8 @@ stores {                                          # top-level: unprefixed
 
 - **No module nesting inside `_spatial { ... }`.** Reference data
   objects by their **prefixed type name** (same form
-  `schema-type_fields(type_name: ...)` expects, same form returned
-  by `discovery-search_module_data_objects` as `name`). Module
+  `catalog-object_fields(object: ...)` expects, same form returned
+  by `catalog-search` / `catalog-list` as `name`). Module
   nesting (`module { submodule { object { ... } } }`) belongs to
   the top-level query path; inside `_spatial`, `_join`, and
   `h3 > data` blocks the namespace is flat.
@@ -271,9 +271,10 @@ stores {                                          # top-level: unprefixed
 - The TWO `field:` arguments name DIFFERENT columns
   (parent's geometry; joined object's geometry) — name mismatch
   is the most common cause of empty results.
-- Run `schema-type_fields(type_name: "<type>")` first to confirm
+- Run `catalog-object_fields(object: "<type>")` first to confirm
   geometry column names; never guess `geom` / `geometry` /
-  `location`.
+  `location`. `catalog-search(query: "geometry", kinds: ["field"])`
+  finds them by meaning when the naming is unusual.
 - For cross-source `_spatial`, see
   [extensions docs](https://hugr-lab.github.io/docs/engine-configuration/extension#using-spatial-queries-_spatial-across-sources)
   — the extension must be enabled on the data source.

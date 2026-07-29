@@ -2,7 +2,7 @@
 
 ## Scalar Operators
 
-Operators depend on the field type (check with `schema-type_fields`):
+Operators depend on the field type (check with `catalog-object_fields`):
 
 | Operator | Types | Description |
 |----------|-------|-------------|
@@ -109,7 +109,7 @@ orders(filter: {
 
 ## Tips
 
-- Check the filter input type fields using `schema-type_fields` to see available operators.
+- Check the filter input type's fields with `schema-type_fields(type_name: "<Object>_filter")` to see the available operators — that is a GENERATED type, so it belongs to `schema-*`, not to `catalog-object_fields`. `schema-describe_types` names the object a filter input was derived from if you are not sure which one you are holding.
 - Filter by relations to limit data early.
 - Combine filters to minimize query size and processing time.
 - Use `in` instead of multiple `_or` with `eq` for better performance.
