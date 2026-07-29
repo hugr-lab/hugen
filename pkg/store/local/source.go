@@ -17,7 +17,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/hugr-lab/query-engine/pkg/catalog/compiler"
+	"github.com/hugr-lab/query-engine/pkg/catalog/base"
 	cs "github.com/hugr-lab/query-engine/pkg/catalog/sources"
 	"github.com/hugr-lab/query-engine/pkg/data-sources/sources"
 	"github.com/hugr-lab/query-engine/pkg/db"
@@ -110,7 +110,7 @@ func (s *Source) Attach(ctx context.Context, pool *db.Pool) error {
 
 // Catalog renders the SDL template and returns the source for schema compilation.
 func (s *Source) Catalog(ctx context.Context) (cs.Catalog, error) {
-	opts := compiler.Options{
+	opts := base.Options{
 		Name:         s.Name(),
 		Prefix:       graphQLPrefix(s.Name()),
 		AsModule:     s.AsModule(),
