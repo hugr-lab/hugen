@@ -50,6 +50,20 @@ type LedgerEntry struct {
 	Hash string `json:"hash"`
 	// Origin is how the bundle got here (seed | desired | self).
 	Origin InstallOrigin `json:"origin"`
+	// SeedHash is the embed [BundleHash] the boot seed last wrote for this
+	// name. LOAD-BEARING: it is the only thing that tells the two reasons a
+	// `seed` entry can sit at a hash the current embed does not carry apart —
+	//
+	//   - SeedHash == Hash → the on-disk content is still exactly what a seed
+	//     put there, so a differing embed means the BINARY moved (a skill edit
+	//     shipped in a release) and the seed must re-materialise it;
+	//   - Hash != SeedHash → the marketplace upgraded this install in place
+	//     (the reconciler preserves SeedHash while moving Hash), so the embed
+	//     is stale by design and must not clobber it — the flip-flop §3 guards.
+	//
+	// Empty on an entry written by a pre-SeedHash binary; the boot seed adopts
+	// such an entry as seed-owned on first sight (see bundled_skills.go).
+	SeedHash string `json:"seed_hash,omitempty"`
 	// InstalledAt is an RFC3339 timestamp of the last write (provenance only;
 	// never load-bearing for a decision, so clock skew is harmless).
 	InstalledAt string `json:"installed_at,omitempty"`

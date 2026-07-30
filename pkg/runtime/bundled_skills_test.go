@@ -167,33 +167,145 @@ func TestInstallBundledHubSkills_DoesNotClobberDesired(t *testing.T) {
 	}
 }
 
-// TestInstallBundledHubSkills_SeedDivergedHashNotOverwritten proves that a
-// `seed` entry whose recorded hash has diverged from the embed (a
-// marketplace upgrade landed in place) is left alone on a restart.
-func TestInstallBundledHubSkills_SeedDivergedHashNotOverwritten(t *testing.T) {
-	state := t.TempDir()
-	hubRoot := filepath.Join(state, "skills/hub")
-	if err := os.MkdirAll(filepath.Join(hubRoot, hubTestSkill), 0o755); err != nil {
+// writeFakeSeedDir plants a stand-in bundle dir for hubTestSkill with a
+// witness file, plus the ledger entry that claims it. Returns the witness path.
+func writeFakeSeedDir(t *testing.T, hubRoot, witness string, entry skill.LedgerEntry) string {
+	t.Helper()
+	dir := filepath.Join(hubRoot, hubTestSkill)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	upgraded := filepath.Join(hubRoot, hubTestSkill, "UPGRADED_BODY")
-	if err := os.WriteFile(upgraded, []byte("catalog"), 0o644); err != nil {
+	path := filepath.Join(dir, witness)
+	if err := os.WriteFile(path, []byte("planted"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(hubRoot, hubTestSkill, "SKILL.md"), []byte("name: "+hubTestSkill+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("name: "+hubTestSkill+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	ledger, _ := skill.LoadLedger(hubRoot)
-	// origin=seed but hash != any embed hash → records a marketplace upgrade.
-	ledger.Set(hubTestSkill, skill.LedgerEntry{Hash: "sha256:catalogupgrade", Origin: skill.InstallSeed})
+	ledger.Set(hubTestSkill, entry)
 	if err := ledger.Save(); err != nil {
 		t.Fatal(err)
 	}
+	return path
+}
+
+// TestInstallBundledHubSkills_MarketplaceUpgradeNotOverwritten proves that a
+// `seed` entry the marketplace upgraded IN PLACE — Hash moved off SeedHash —
+// is left alone on a restart. This is the flip-flop guard (§3): the embed is
+// stale by design here, so re-seeding would downgrade then re-upgrade forever.
+func TestInstallBundledHubSkills_MarketplaceUpgradeNotOverwritten(t *testing.T) {
+	state := t.TempDir()
+	hubRoot := filepath.Join(state, "skills/hub")
+	upgraded := writeFakeSeedDir(t, hubRoot, "UPGRADED_BODY", skill.LedgerEntry{
+		Hash:     "sha256:catalogupgrade",
+		Origin:   skill.InstallSeed,
+		SeedHash: "sha256:whatthisbinaryseeded",
+	})
 	if err := InstallBundledHubSkills(state, discardLogger()); err != nil {
 		t.Fatalf("install: %v", err)
 	}
 	if _, err := os.Stat(upgraded); err != nil {
 		t.Errorf("marketplace-upgraded seed body was clobbered back to embed: %v", err)
+	}
+	after, _ := skill.LoadLedger(hubRoot)
+	if e, _ := after.Get(hubTestSkill); e.Hash != "sha256:catalogupgrade" {
+		t.Errorf("ledger hash rewritten: %+v", e)
+	}
+}
+
+// TestInstallBundledHubSkills_EmbedBumpReSeeds proves the case the old rule
+// froze: a seed-owned install (Hash == SeedHash) whose embed has since moved
+// — a skill edit shipped inside a hugen release — is re-materialised on the
+// next boot rather than left at the first-boot content.
+func TestInstallBundledHubSkills_EmbedBumpReSeeds(t *testing.T) {
+	state := t.TempDir()
+	hubRoot := filepath.Join(state, "skills/hub")
+	stale := writeFakeSeedDir(t, hubRoot, "STALE_BODY", skill.LedgerEntry{
+		Hash:     "sha256:whatanolderbinaryshipped",
+		Origin:   skill.InstallSeed,
+		SeedHash: "sha256:whatanolderbinaryshipped",
+	})
+	if err := InstallBundledHubSkills(state, discardLogger()); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Errorf("stale seed body survived an embed bump (err=%v)", err)
+	}
+	body, err := os.ReadFile(filepath.Join(hubRoot, hubTestSkill, "SKILL.md"))
+	if err != nil {
+		t.Fatalf("read re-seeded manifest: %v", err)
+	}
+	if !strings.Contains(string(body), "description:") {
+		t.Errorf("manifest is not the embed's:\n%s", body)
+	}
+	onDisk := onDiskBundleHash(filepath.Join(hubRoot, hubTestSkill))
+	after, _ := skill.LoadLedger(hubRoot)
+	e, _ := after.Get(hubTestSkill)
+	if e.Hash != onDisk || e.SeedHash != onDisk || onDisk == "" {
+		t.Errorf("ledger not re-stamped: hash=%q seed_hash=%q on-disk=%q", e.Hash, e.SeedHash, onDisk)
+	}
+}
+
+// TestInstallBundledHubSkills_LegacyEntryAdoptedAsSeed covers the migration
+// path: an entry written by a pre-SeedHash binary carries no SeedHash, is
+// adopted as seed-owned, and therefore picks up an embed bump.
+func TestInstallBundledHubSkills_LegacyEntryAdoptedAsSeed(t *testing.T) {
+	state := t.TempDir()
+	hubRoot := filepath.Join(state, "skills/hub")
+	stale := writeFakeSeedDir(t, hubRoot, "LEGACY_BODY", skill.LedgerEntry{
+		Hash:   "sha256:whatanolderbinaryshipped",
+		Origin: skill.InstallSeed, // no SeedHash — pre-migration ledger
+	})
+	if err := InstallBundledHubSkills(state, discardLogger()); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Errorf("legacy seed body survived an embed bump (err=%v)", err)
+	}
+	after, _ := skill.LoadLedger(hubRoot)
+	e, _ := after.Get(hubTestSkill)
+	if e.SeedHash == "" || e.SeedHash != e.Hash {
+		t.Errorf("SeedHash not recorded on re-seed: %+v", e)
+	}
+}
+
+// TestInstallBundledHubSkills_HealsMissingSeedHash proves the no-op path also
+// migrates: a legacy entry already AT the embed content gets its SeedHash
+// stamped without the dir being rewritten.
+func TestInstallBundledHubSkills_HealsMissingSeedHash(t *testing.T) {
+	state := t.TempDir()
+	if err := InstallBundledHubSkills(state, discardLogger()); err != nil {
+		t.Fatalf("first install: %v", err)
+	}
+	hubRoot := filepath.Join(state, "skills/hub")
+	manifest := filepath.Join(hubRoot, hubTestSkill, "SKILL.md")
+	before, err := os.Stat(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Strip SeedHash, as a pre-migration ledger would have it.
+	ledger, _ := skill.LoadLedger(hubRoot)
+	e, _ := ledger.Get(hubTestSkill)
+	ledger.Set(hubTestSkill, skill.LedgerEntry{Hash: e.Hash, Origin: e.Origin, InstalledAt: e.InstalledAt})
+	if err := ledger.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := InstallBundledHubSkills(state, discardLogger()); err != nil {
+		t.Fatalf("second install: %v", err)
+	}
+	after, _ := skill.LoadLedger(hubRoot)
+	healed, _ := after.Get(hubTestSkill)
+	if healed.SeedHash != healed.Hash || healed.SeedHash == "" {
+		t.Errorf("SeedHash not healed: %+v", healed)
+	}
+	now, err := os.Stat(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !now.ModTime().Equal(before.ModTime()) {
+		t.Errorf("up-to-date bundle was rewritten (mtime %v → %v)", before.ModTime(), now.ModTime())
 	}
 }
 

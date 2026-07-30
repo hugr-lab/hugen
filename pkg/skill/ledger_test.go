@@ -26,7 +26,7 @@ func TestLedger_RoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	l.Set("hugr-data", LedgerEntry{Hash: "sha256:aaa", Origin: InstallSeed, InstalledAt: "2026-07-13T00:00:00Z"})
+	l.Set("hugr-data", LedgerEntry{Hash: "sha256:aaa", Origin: InstallSeed, SeedHash: "sha256:aaa", InstalledAt: "2026-07-13T00:00:00Z"})
 	l.Set("analyst", LedgerEntry{Hash: "sha256:bbb", Origin: InstallDesired})
 	if err := l.Save(); err != nil {
 		t.Fatalf("save: %v", err)
@@ -43,10 +43,12 @@ func TestLedger_RoundTrip(t *testing.T) {
 		t.Fatalf("reload: %v", err)
 	}
 	got, ok := l2.Get("hugr-data")
-	if !ok || got.Hash != "sha256:aaa" || got.Origin != InstallSeed {
+	if !ok || got.Hash != "sha256:aaa" || got.Origin != InstallSeed || got.SeedHash != "sha256:aaa" {
 		t.Fatalf("reloaded hugr-data = %+v ok=%v", got, ok)
 	}
-	if got, ok := l2.Get("analyst"); !ok || got.Origin != InstallDesired {
+	// An entry with no SeedHash (a pre-migration ledger, or a marketplace-only
+	// install) round-trips as empty rather than as the zero of some other field.
+	if got, ok := l2.Get("analyst"); !ok || got.Origin != InstallDesired || got.SeedHash != "" {
 		t.Fatalf("reloaded analyst = %+v ok=%v", got, ok)
 	}
 	if names := l2.Names(); len(names) != 2 || names[0] != "analyst" || names[1] != "hugr-data" {

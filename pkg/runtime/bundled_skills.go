@@ -42,13 +42,16 @@ const legacySystemSkillsSubdir = "skills/system"
 // Idempotency + ledger-awareness (spec-skills-distribution §3): the
 // install decision is driven by the installed-tier ledger
 // (`${target}/.installed.json`), NOT a blind checksum compare. A skill
-// dir is (re)written from the embed only when there is no ledger entry
-// OR the entry is `seed` AND its recorded hash equals the embed hash.
+// dir is (re)written from the embed when there is no ledger entry, or
+// when the entry is a SEED-OWNED one (`seed` origin whose Hash still
+// equals its SeedHash) that does not already carry the embed content.
 // A `desired`/`self` entry (a marketplace/self install) is never
-// clobbered, and a `seed` entry whose hash has diverged from the embed
-// (a marketplace upgrade landed in place) is left alone — this is what
-// stops the restart flip-flop of downgrade-then-reupgrade. Each written
-// dir also carries a `.hugen-checksum` sentinel = the canonical
+// clobbered, and neither is a seed entry the marketplace upgraded in
+// place (Hash moved off SeedHash) — that is what stops the restart
+// flip-flop of downgrade-then-reupgrade. An embed-content bump IS
+// re-materialised: without that, a skill edit shipped in a hugen
+// release could never reach an existing state dir. Each written dir
+// also carries a `.hugen-checksum` sentinel = the canonical
 // [skill.BundleHash] (§2's fourth hash point; human-facing marker).
 //
 // Reconcile: `seed`-origin subdirectories present on disk but absent
@@ -138,7 +141,11 @@ func adoptPreLedgerDirs(target string, ledger *skill.Ledger, log *slog.Logger) {
 		if hash == "" {
 			continue // not a readable bundle
 		}
-		ledger.Set(name, skill.LedgerEntry{Hash: hash, Origin: skill.InstallSeed, InstalledAt: nowStamp()})
+		// SeedHash == Hash: adopted as seed-owned, so a later embed bump is
+		// free to re-materialise it (nothing has replaced these bytes).
+		ledger.Set(name, skill.LedgerEntry{
+			Hash: hash, Origin: skill.InstallSeed, SeedHash: hash, InstalledAt: nowStamp(),
+		})
 		log.Info("bundled skill: adopted pre-ledger dir as seed", "name", name, "hash", hash)
 	}
 }
@@ -246,39 +253,64 @@ func installOneSkill(name, target string, ledger *skill.Ledger, log *slog.Logger
 		return fmt.Errorf("install %s: hash embed: %w", name, err)
 	}
 
-	// Decide whether the on-disk bundle SHOULD be the embed (§3): write when
-	// there is no ledger entry (fresh) OR the entry is `seed` at exactly the
-	// embed hash (the embed is the intended content — re-materialise if the
-	// dir was deleted/corrupted out of band). Skip otherwise:
+	// Decide whether the on-disk bundle SHOULD be the embed (§3). Write when
+	// there is no ledger entry (fresh) OR the entry is a SEED-OWNED one whose
+	// content is not already the embed — seed-owned meaning
+	// [skill.LedgerEntry.SeedHash] still equals Hash, i.e. nothing has replaced
+	// the seed's bytes since it wrote them. That covers both a dir deleted or
+	// corrupted out of band and, crucially, a genuine embed-content bump: a
+	// skill edit that shipped inside a hugen release reaches an existing state
+	// dir on the next boot instead of being frozen at the first-boot content.
+	// Skip otherwise:
 	//   - a `desired`/`self` entry: a marketplace/self install owns the name;
-	//   - a `seed` entry whose hash diverged from the embed: a marketplace
-	//     upgrade landed in place, so leaving the embed out kills the restart
+	//   - a seed entry whose Hash has moved off SeedHash: the marketplace
+	//     upgraded this install in place (the reconciler preserves SeedHash
+	//     while moving Hash), so leaving the embed out kills the restart
 	//     flip-flop of downgrade-then-reupgrade.
-	// Known limitation: a genuine embed-content bump of an already-seeded
-	// skill is indistinguishable from a marketplace upgrade by (origin, hash)
-	// alone, so it is also skipped — binary-embed upgrades flow through the
-	// hub re-seed → catalog → reconciler path (SD5), not in place. A pure
-	// local (no-marketplace) agent must clear the ledger entry to force one.
+	//
+	// Legacy migration: an entry written by a pre-SeedHash binary carries no
+	// SeedHash, so provenance is unknown. It is adopted as seed-owned — for a
+	// bundled name that is what it almost always is (a bundled name cannot be
+	// marketplace-published: the hub's publish gate reserves it for the seed),
+	// and the alternative freezes the very bug this rule fixes. If such an
+	// entry WAS a marketplace upgrade, the embed lands for one boot and the
+	// reconciler's next pass restores the catalog bundle; SeedHash is recorded
+	// from then on, so the flip cannot repeat.
 	if entry, ok := ledger.Get(name); ok {
 		if entry.Origin != skill.InstallSeed {
 			log.Debug("bundled skill: skip (owned by reconciler/self)", "name", name, "origin", entry.Origin)
 			return nil
 		}
-		if entry.Hash != embedHash {
-			log.Debug("bundled skill: skip (seed hash diverged — marketplace-owned upgrade)",
-				"name", name, "ledger_hash", entry.Hash, "embed_hash", embedHash)
+		seedHash := entry.SeedHash
+		if seedHash == "" {
+			seedHash = entry.Hash // legacy entry — adopt as seed-owned
+			log.Debug("bundled skill: legacy ledger entry adopted as seed-owned",
+				"name", name, "hash", entry.Hash)
+		}
+		if entry.Hash != seedHash {
+			log.Debug("bundled skill: skip (marketplace-owned upgrade in place)",
+				"name", name, "ledger_hash", entry.Hash, "seed_hash", seedHash, "embed_hash", embedHash)
 			return nil
 		}
-		// seed @ embed hash → ensure it is materialised. If the on-disk
-		// content already matches, this is a no-op (mtime preserved).
-		if onDiskBundleHash(filepath.Join(target, name)) == embedHash {
+		// Seed-owned. If the embed still hashes to what the ledger records AND
+		// the on-disk content agrees, there is nothing to write — heal a missing
+		// SeedHash on the entry and return (mtime preserved).
+		if entry.Hash == embedHash && onDiskBundleHash(filepath.Join(target, name)) == embedHash {
+			if entry.SeedHash == "" {
+				entry.SeedHash = embedHash
+				ledger.Set(name, entry)
+			}
 			log.Debug("bundled skill up-to-date", "name", name, "hash", embedHash)
 			return nil
 		}
+		if entry.Hash != embedHash {
+			log.Info("bundled skill: embed moved — re-seeding",
+				"name", name, "was", entry.Hash, "now", embedHash)
+		}
 	}
 
-	// Fresh install, or a seed@embed whose on-disk content drifted (deleted
-	// dir / stray file) → (re)write from the embed.
+	// Fresh install, a seed-owned entry the embed has moved past, or one whose
+	// on-disk content drifted (deleted dir / stray file) → (re)write the embed.
 	dst := filepath.Join(target, name)
 	if err := os.RemoveAll(dst); err != nil {
 		return fmt.Errorf("install %s: clean: %w", name, err)
@@ -296,7 +328,9 @@ func installOneSkill(name, target string, ledger *skill.Ledger, log *slog.Logger
 	if err := os.WriteFile(filepath.Join(dst, ".hugen-checksum"), []byte(embedHash+"\n"), 0o644); err != nil {
 		return fmt.Errorf("install %s: write checksum: %w", name, err)
 	}
-	ledger.Set(name, skill.LedgerEntry{Hash: embedHash, Origin: skill.InstallSeed, InstalledAt: nowStamp()})
+	ledger.Set(name, skill.LedgerEntry{
+		Hash: embedHash, Origin: skill.InstallSeed, SeedHash: embedHash, InstalledAt: nowStamp(),
+	})
 	log.Info("bundled skill installed", "name", name, "files", len(files), "hash", embedHash)
 	return nil
 }

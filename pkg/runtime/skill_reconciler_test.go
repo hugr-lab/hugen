@@ -164,9 +164,9 @@ func TestReconcileOnce_UpgradePreservesSeedOrigin(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(hubDir, "demo"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// Pre-existing seed at an old hash.
+	// Pre-existing seed at an old hash, stamped by the boot seed.
 	ledger, _ := skill.LoadLedger(hubDir)
-	ledger.Set("demo", skill.LedgerEntry{Hash: "sha256:old", Origin: skill.InstallSeed})
+	ledger.Set("demo", skill.LedgerEntry{Hash: "sha256:old", Origin: skill.InstallSeed, SeedHash: "sha256:old"})
 	if err := ledger.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -183,6 +183,12 @@ func TestReconcileOnce_UpgradePreservesSeedOrigin(t *testing.T) {
 	}
 	if entry.Origin != skill.InstallSeed {
 		t.Errorf("origin flipped to %s, want seed (preserved)", entry.Origin)
+	}
+	// SeedHash must stay at what the boot seed wrote: Hash having moved off it
+	// is exactly how the next boot seed knows the marketplace owns this install
+	// and must not re-materialise the embed over it.
+	if entry.SeedHash != "sha256:old" {
+		t.Errorf("SeedHash = %q, want the boot seed's sha256:old (preserved)", entry.SeedHash)
 	}
 	if _, err := os.Stat(filepath.Join(hubDir, "demo", "body")); err != nil {
 		t.Errorf("upgraded body not written: %v", err)
