@@ -281,12 +281,19 @@ func (r *skillReconciler) reconcileOnce(ctx context.Context) (skill.RefreshOutco
 			out.Failed++
 			continue
 		}
-		if _, existed := ledger.Get(entry.Name); existed {
+		prev, existed := ledger.Get(entry.Name)
+		if existed {
 			out.Upgraded++
 		} else {
 			out.Downloaded++
 		}
-		ledger.Set(entry.Name, skill.LedgerEntry{Hash: newHash, Origin: origin, InstalledAt: nowStamp()})
+		// SeedHash is carried over UNCHANGED: it records what the boot seed
+		// last wrote, not what is on disk now. Moving Hash off it is precisely
+		// the signal that tells the next boot seed "the marketplace owns this
+		// install" (skill.LedgerEntry.SeedHash).
+		ledger.Set(entry.Name, skill.LedgerEntry{
+			Hash: newHash, Origin: origin, SeedHash: prev.SeedHash, InstalledAt: nowStamp(),
+		})
 	}
 
 	// SK6 removal-on-drop: retire any desired-origin install the operator
@@ -411,8 +418,10 @@ func (r *skillReconciler) Install(ctx context.Context, name string) (skill.Insta
 		return skill.InstallOutcome{}, fmt.Errorf("load ledger: %w", err)
 	}
 	origin := skill.InstallSelf
+	var seedHash string // preserved across an upgrade — see the reconcileOnce note
 	if existing, ok := ledger.Get(name); ok {
 		origin = existing.Origin // upgrade in place, preserve origin
+		seedHash = existing.SeedHash
 		if existing.Hash == entry.ContentHash {
 			if _, statErr := os.Stat(filepath.Join(r.hubDir, name)); statErr == nil {
 				return skill.InstallOutcome{Name: name, Version: entry.Version, ContentHash: entry.ContentHash, AlreadyCurrent: true}, nil
@@ -424,7 +433,9 @@ func (r *skillReconciler) Install(ctx context.Context, name string) (skill.Insta
 	if err != nil {
 		return skill.InstallOutcome{}, err
 	}
-	ledger.Set(name, skill.LedgerEntry{Hash: newHash, Origin: origin, InstalledAt: nowStamp()})
+	ledger.Set(name, skill.LedgerEntry{
+		Hash: newHash, Origin: origin, SeedHash: seedHash, InstalledAt: nowStamp(),
+	})
 	if err := ledger.Save(); err != nil {
 		return skill.InstallOutcome{}, fmt.Errorf("save ledger: %w", err)
 	}
